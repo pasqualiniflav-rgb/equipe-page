@@ -47,6 +47,10 @@ a{color:var(--acc)}
 nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:rgba(255,255,255,.94);backdrop-filter:blur(10px);border-top:1px solid var(--line);padding:6px 6px calc(6px + env(safe-area-inset-bottom))}
 nav button{flex:1;background:none;color:var(--mut);font-size:12.5px;padding:10px 0;border-radius:8px}
 nav button.on{color:var(--acc)}
+.grip{flex:0 0 34px;align-self:stretch;min-height:34px;touch-action:none;cursor:grab;background:radial-gradient(circle,#9aa7b8 1.7px,transparent 2px) center/9px 9px;border-radius:8px}
+.pcard,.kcard{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:8px;user-select:none;-webkit-user-select:none}
+.dropline{height:4px;background:var(--acc);border-radius:2px;margin:-4px 0 4px}
+.kcol{padding:6px;border-radius:12px;transition:background .1s}.kcol.over{background:#dbe5fb}
 #toast{position:fixed;left:50%;bottom:96px;transform:translateX(-50%);background:#14202e;color:#fff;padding:9px 16px;border-radius:20px;font-size:14px;opacity:0;transition:opacity .2s;pointer-events:none}
 #toast.show{opacity:1}
 .err{color:var(--bad);font-size:14px}
@@ -82,15 +86,17 @@ const b64=s=>{const b=new TextEncoder().encode(s);let r="";b.forEach(x=>r+=Strin
 const unb64=s=>{const r=atob(s.replace(/\n/g,""));return new TextDecoder().decode(Uint8Array.from(r,c=>c.charCodeAt(0)))};
 async function gh(path,opt={}){
   const u=`${cfg.api}/repos/${cfg.repo}/contents/${path}`+(opt.method==="PUT"?"":`?ref=${encodeURIComponent(cfg.branch)}`);
-  const r=await fetch(u,{...opt,headers:{Accept:"application/vnd.github+json",Authorization:"Bearer "+cfg.token,...(opt.headers||{})}});
+  const r=await fetch(u,{cache:"no-store",...opt,headers:{Accept:"application/vnd.github+json",Authorization:"Bearer "+cfg.token,...(opt.headers||{})}});
   if(r.status===404)return null;
   if(!r.ok)throw new Error("GitHub "+r.status+" sur "+path);
   return r.json();
 }
 async function readJSON(path){const j=await gh(path);return j?{data:JSON.parse(unb64(j.content)),sha:j.sha}:null}
 // relit la dernière version juste avant d'écrire : évite d'écraser ce que Claude/ChatGPT ont ajouté entre-temps
-async function saveJSON(path,mutate,msg){
-  for(let i=0;i<3;i++){
+let Q=Promise.resolve(); // une seule écriture à la fois (évite les conflits entre deux taps)
+function saveJSON(path,mutate,msg){const p=Q.then(()=>saveJSON1(path,mutate,msg));Q=p.catch(()=>{});return p}
+async function saveJSON1(path,mutate,msg){
+  for(let i=0;i<4;i++){
     const cur=await readJSON(path);
     const next=mutate(cur?cur.data:null);
     const body={message:msg,branch:cfg.branch,content:b64(JSON.stringify(next,null,2)+"\n")};
@@ -98,7 +104,8 @@ async function saveJSON(path,mutate,msg){
     try{
       const r=await gh(path,{method:"PUT",body:JSON.stringify(body)});
       return next;
-    }catch(e){if(i==2||!/ 409| 422/.test(e.message))throw e}
+    }catch(e){if(i==3||!/ 409| 422/.test(e.message))throw e
+      await new Promise(r=>setTimeout(r,500*(i+1)))}
   }
 }
 const emptyDay=d=>({date:d,matin:null,soir:null,echanges:[]});
@@ -164,27 +171,58 @@ function vKanban(){
   const ps=(S.projects.projets||[]).filter(p=>p.statut!=="termine");
   const cards=ps.filter(p=>!S.kf||p.id===S.kf).flatMap(p=>(p.taches||[]).map(t=>({...t,pid:p.id,pn:p.nom})));
   const col=([k,l])=>{const cs=cards.filter(c=>c.etat===k);
-    return `<div style="min-width:78%;scroll-snap-align:start"><h2>${l} (${cs.length})</h2>${cs.map(c=>`<div class="proj" style="background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:8px">
-      <span class="tag">${esc(c.pn)}</span><div style="margin:6px 0">${esc(c.titre)}</div>
+    return `<div class="kcol" data-etat="${k}" style="min-width:74%;scroll-snap-align:start"><h2>${l} (${cs.length})</h2>${cs.map(c=>`<div class="kcard" data-etat="${k}">
+      <div class="row" style="align-items:flex-start"><div><span class="tag">${esc(c.pn)}</span><div style="margin:6px 0">${esc(c.titre)}</div></div><div class="grip" onpointerdown="dragCard(event,'${c.pid}','${c.id}')"></div></div>
       <div class="row">${COLS.filter(x=>x[0]!==k).map(x=>`<button class="sec" style="padding:6px 4px;font-size:12px" onclick="moveTask('${c.pid}','${c.id}','${x[0]}')">${x[1]}</button>`).join("")}</div></div>`).join("")||'<div class="mut">Vide</div>'}</div>`};
   return `<section><label style="margin:0">Projet</label><select onchange="S.kf=this.value;render()"><option value="">Tous</option>${ps.map(p=>`<option value="${p.id}" ${S.kf===p.id?"selected":""}>${esc(p.nom)}</option>`).join("")}</select></section>
-  <div style="display:flex;gap:12px;overflow-x:auto;scroll-snap-type:x mandatory;padding-bottom:8px">${COLS.map(col).join("")}</div>
+  <div id="kb" style="display:flex;gap:10px;overflow-x:auto;scroll-snap-type:x proximity;padding-bottom:8px">${COLS.map(col).join("")}</div>
   <section><h2>Nouvelle carte</h2><select id="kp">${ps.map(p=>`<option value="${p.id}" ${S.kf===p.id?"selected":""}>${esc(p.nom)}</option>`).join("")}</select>
   <div class="row" style="margin-top:8px"><input id="kt" placeholder="Tâche"><button onclick="addTask()" style="flex:0 0 auto">Ajouter</button></div></section>`;
 }
+/* ---------- glisser-déposer (souris et tactile, via la poignée) ---------- */
+function startDrag(e,el,getTarget,onDrop){
+  e.preventDefault();
+  const r=el.getBoundingClientRect(),g=el.cloneNode(true);
+  Object.assign(g.style,{position:"fixed",left:r.left+"px",top:r.top+"px",width:r.width+"px",zIndex:60,opacity:.95,boxShadow:"0 12px 30px rgba(15,42,92,.3)",pointerEvents:"none",margin:0,transform:"rotate(1.5deg)"});
+  document.body.appendChild(g);el.style.opacity=.3;
+  const dx=e.clientX-r.left,dy=e.clientY-r.top;let tgt=null;
+  const clear=()=>{document.querySelectorAll(".dropline").forEach(n=>n.remove());document.querySelectorAll(".kcol.over").forEach(n=>n.classList.remove("over"))};
+  const move=ev=>{
+    g.style.left=ev.clientX-dx+"px";g.style.top=ev.clientY-dy+"px";
+    if(ev.clientY<110)scrollBy(0,-14);else if(ev.clientY>innerHeight-140)scrollBy(0,14);
+    const kb=document.getElementById("kb");if(kb){const b=kb.getBoundingClientRect();if(ev.clientX<b.left+50)kb.scrollLeft-=16;else if(ev.clientX>b.right-50)kb.scrollLeft+=16}
+    clear();tgt=getTarget(ev.clientX,ev.clientY,el);
+  };
+  const up=()=>{removeEventListener("pointermove",move);removeEventListener("pointerup",up);removeEventListener("pointercancel",cancel);g.remove();el.style.opacity="";clear();if(tgt)onDrop(tgt)};
+  const cancel=()=>{tgt=null;up()};
+  addEventListener("pointermove",move);addEventListener("pointerup",up);addEventListener("pointercancel",cancel);
+}
+window.dragPrio=(e,id)=>{const el=e.target.closest(".pcard");
+  startDrag(e,el,(x,y)=>{const cs=[...document.querySelectorAll("#plist .pcard")].filter(c=>c!==el);
+    const idx=cs.filter(c=>{const r=c.getBoundingClientRect();return y>r.top+r.height/2}).length;
+    const l=document.createElement("div");l.className="dropline";const list=$("#plist");list.insertBefore(l,cs[idx]||null);return {idx}},t=>movePrioTo(id,t.idx))};
+window.movePrioTo=(id,idx)=>act(async()=>{
+  S.projects=await saveJSON("state/projects.json",d=>{
+    const o=d.projets.filter(p=>p.statut!=="termine").sort((a,b)=>(a.rang??99)-(b.rang??99)||a.priorite-b.priorite);
+    const it=o.find(p=>p.id===id),rest=o.filter(p=>p!==it);rest.splice(idx,0,it);
+    rest.forEach((p,k)=>{p.rang=k+1;p.priorite=k<3?1:k<5?2:3});d.maj=nowIso();return d},"Priorités : "+id);
+},"Classement enregistré");
+window.dragCard=(e,pid,id)=>{const el=e.target.closest(".kcard");
+  startDrag(e,el,(x)=>{const cols=[...document.querySelectorAll(".kcol")];const c=cols.find(c=>{const r=c.getBoundingClientRect();return x>=r.left&&x<=r.right});
+    if(!c)return null;c.classList.add("over");return {etat:c.dataset.etat}},t=>{if(t.etat!==el.dataset.etat)moveTask(pid,id,t.etat)})};
 const jours7=()=>{const c={};(S.journals||[]).filter(j=>j.date>=dayStr(6)).forEach(j=>(j.soir?.projets_touches||[]).forEach(id=>c[id]=(c[id]||0)+1));return c};
 function vPrio(){
   const ps=sorted(),c=jours7();
   const rr=[...ps].sort((a,b)=>(c[b.id]||0)-(c[a.id]||0)||ps.indexOf(a)-ps.indexOf(b));
   const rows=ps.map((p,i)=>{const n=c[p.id]||0,r=rr.indexOf(p)+1,gap=Math.abs(r-(i+1));
     const warn=(i<3&&n===0)?`<div class="bl">Classé n°${i+1} mais aucune activité sur 7 jours.</div>`:(gap>=3?`<div class="bl" style="color:var(--warn)">Écart : classé n°${i+1}, réel n°${r}.</div>`:"");
-    return `<div class="proj"><div class="row"><div style="flex:0 0 26px;font-weight:700;color:var(--mut)">${i+1}</div>
+    return `<div class="pcard" data-id="${p.id}"><div class="row" style="align-items:center"><div style="flex:0 0 26px;font-weight:700;color:var(--mut)">${i+1}</div>
       <div><span class="pn">${esc(p.nom)}</span> <span class="tag p${p.priorite}">P${p.priorite}</span></div>
-      <div style="flex:0 0 auto;display:flex;gap:6px"><button class="sec" style="padding:6px 12px" ${i?"":"disabled"} onclick="movePrio('${p.id}',-1)">Haut</button><button class="sec" style="padding:6px 12px" ${i<ps.length-1?"":"disabled"} onclick="movePrio('${p.id}',1)">Bas</button></div></div>
+      <div class="grip" onpointerdown="dragPrio(event,'${p.id}')"></div></div>
       <div class="bar" style="margin:6px 0"><i style="width:${Math.round(n/7*100)}%;background:${n?"var(--ok)":"var(--bad)"}"></i></div>
       <div class="mut">${n}/7 jours d'activité · rang réel n°${r}</div>${warn}</div>`}).join("");
   const A=S.prio;
-  return `<section><h2>Ton classement</h2><div class="mut">Les 3 premiers sont P1, les 2 suivants P2, le reste P3. La barre montre ce que tu y fais vraiment.</div>${rows}</section>
+  return `<section><h2>Ton classement</h2><div class="mut" style="margin-bottom:10px">Glisse une carte par la poignée à droite. Les 3 premiers sont P1, les 2 suivants P2, le reste P3. La barre montre ce que tu y fais vraiment.</div><div id="plist">${rows}</div></section>
   <section><h2>Lecture de l'assistant${A?.maj?" ("+esc(A.maj.slice(0,10))+")":""}</h2>${A?.lecture?`<div style="white-space:pre-wrap">${esc(A.lecture)}</div>`:'<div class="mut">L\'analyse arrive avec la tâche de la nuit.</div>'}</section>`;
 }
 window.movePrio=(id,dir)=>act(async()=>{
