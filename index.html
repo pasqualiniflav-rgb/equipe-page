@@ -1,0 +1,307 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Équipe">
+<title>Équipe</title>
+<style>
+:root{--bg:#eef2f6;--card:#fff;--ink:#14202e;--mut:#6b7a8c;--acc:#1f4fd8;--ok:#1f9d6b;--warn:#d9822b;--bad:#c93c3c;--line:#e3e8ee}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;padding-bottom:84px}
+header{padding:22px 18px 6px}
+header h1{margin:0;font-size:28px;letter-spacing:-.02em}
+header .sub{color:var(--mut);font-size:14px}
+main{padding:0 14px 20px;max-width:720px;margin:0 auto}
+section{background:var(--card);border-radius:12px;padding:14px 16px;margin:12px 0}
+h2{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--mut);margin:0 0 8px;font-weight:600}
+label{display:block;font-size:13px;color:var(--mut);margin:10px 0 4px}
+textarea,input,select{width:100%;font:inherit;border:1px solid var(--line);border-radius:8px;padding:9px 10px;background:#fbfcfd;color:var(--ink)}
+textarea{min-height:76px;resize:vertical}
+input[type=range]{padding:0;accent-color:var(--acc)}
+button{font:inherit;font-weight:600;border:0;border-radius:10px;padding:11px 16px;background:var(--acc);color:#fff}
+button.sec{background:#e8edf4;color:var(--ink)}
+button:disabled{opacity:.5}
+.row{display:flex;gap:10px;align-items:center}
+.row>*{flex:1}
+.mut{color:var(--mut);font-size:14px}
+.big{font-size:34px;font-weight:700;letter-spacing:-.02em}
+.bar{height:8px;background:var(--line);border-radius:4px;overflow:hidden}
+.bar i{display:block;height:100%;background:var(--acc)}
+.tag{display:inline-block;font-size:12px;font-weight:600;padding:2px 8px;border-radius:10px;background:#e8edf4;color:var(--mut)}
+.tag.p1{background:#fde6e6;color:var(--bad)}.tag.p2{background:#fdf0e0;color:var(--warn)}.tag.actif{background:#e0f4ec;color:var(--ok)}
+.proj{border-top:1px solid var(--line);padding:10px 0}
+.proj:first-of-type{border-top:0}
+.proj summary{cursor:pointer;list-style:none}
+.proj summary::-webkit-details-marker{display:none}
+.pn{font-weight:600}
+.na{font-size:14px;margin:2px 0 6px}
+.bl{color:var(--bad);font-size:14px}
+a{color:var(--acc)}
+.msg{border-top:1px solid var(--line);padding:8px 0;font-size:15px;white-space:pre-wrap}
+.msg b{font-size:12px;color:var(--mut);display:block}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:rgba(255,255,255,.94);backdrop-filter:blur(10px);border-top:1px solid var(--line);padding:6px 6px calc(6px + env(safe-area-inset-bottom))}
+nav button{flex:1;background:none;color:var(--mut);font-size:12.5px;padding:10px 0;border-radius:8px}
+nav button.on{color:var(--acc)}
+#toast{position:fixed;left:50%;bottom:96px;transform:translateX(-50%);background:#14202e;color:#fff;padding:9px 16px;border-radius:20px;font-size:14px;opacity:0;transition:opacity .2s;pointer-events:none}
+#toast.show{opacity:1}
+.err{color:var(--bad);font-size:14px}
+</style>
+</head>
+<body>
+<header><h1 id="ttl">Équipe</h1><div class="sub" id="sub"></div></header>
+<main id="app"></main>
+<nav id="nav"></nav>
+<div id="toast"></div>
+<script>
+"use strict";
+const TABS=[["matin","Matin"],["kanban","Kanban"],["prio","Priorités"],["projets","Projets"],["soir","Soir"],["reglages","Réglages"]];
+const COLS=[["a_faire","À faire"],["en_cours","En cours"],["bloque","Bloqué"],["fait","Fait"]];
+const STATUTS={actif:"Actif",pause:"En pause",idee:"Idée",termine:"Terminé"};
+let cfg={repo:"pasqualiniflav-rgb/equipe",branch:"main",token:"",api:"https://api.github.com"};
+try{Object.assign(cfg,JSON.parse(localStorage.getItem("equipe_cfg")||"{}"))}catch(e){}
+let S={tab:"matin",projects:null,today:null,prev:null,prevDate:null,reports:[],journals:[],prio:null,kf:"",err:""};
+
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const safeUrl=u=>/^https?:\/\//i.test(u||"")?u:"#";
+const iso=d=>d.toLocaleDateString("sv");
+// la journée change à 3 h du matin (tu travailles tard)
+const shifted=()=>new Date(Date.now()-3*3600*1000);
+const todayStr=()=>iso(shifted());
+const dayStr=n=>{const d=shifted();d.setDate(d.getDate()-n);return iso(d)};
+const lines=s=>(s||"").split("\n").map(x=>x.trim()).filter(Boolean);
+const toast=m=>{const t=$("#toast");t.textContent=m;t.classList.add("show");setTimeout(()=>t.classList.remove("show"),2200)};
+
+/* ---------- GitHub contents API ---------- */
+const b64=s=>{const b=new TextEncoder().encode(s);let r="";b.forEach(x=>r+=String.fromCharCode(x));return btoa(r)};
+const unb64=s=>{const r=atob(s.replace(/\n/g,""));return new TextDecoder().decode(Uint8Array.from(r,c=>c.charCodeAt(0)))};
+async function gh(path,opt={}){
+  const u=`${cfg.api}/repos/${cfg.repo}/contents/${path}`+(opt.method==="PUT"?"":`?ref=${encodeURIComponent(cfg.branch)}`);
+  const r=await fetch(u,{...opt,headers:{Accept:"application/vnd.github+json",Authorization:"Bearer "+cfg.token,...(opt.headers||{})}});
+  if(r.status===404)return null;
+  if(!r.ok)throw new Error("GitHub "+r.status+" sur "+path);
+  return r.json();
+}
+async function readJSON(path){const j=await gh(path);return j?{data:JSON.parse(unb64(j.content)),sha:j.sha}:null}
+// relit la dernière version juste avant d'écrire : évite d'écraser ce que Claude/ChatGPT ont ajouté entre-temps
+async function saveJSON(path,mutate,msg){
+  for(let i=0;i<3;i++){
+    const cur=await readJSON(path);
+    const next=mutate(cur?cur.data:null);
+    const body={message:msg,branch:cfg.branch,content:b64(JSON.stringify(next,null,2)+"\n")};
+    if(cur)body.sha=cur.sha;
+    try{
+      const r=await gh(path,{method:"PUT",body:JSON.stringify(body)});
+      return next;
+    }catch(e){if(i==2||!/ 409| 422/.test(e.message))throw e}
+  }
+}
+const emptyDay=d=>({date:d,matin:null,soir:null,echanges:[]});
+const nowIso=()=>new Date().toISOString();
+
+/* ---------- chargement ---------- */
+async function load(){
+  S.err="";
+  if(!cfg.token){S.tab="reglages";return render()}
+  try{
+    const p=await readJSON("state/projects.json");
+    S.projects=p?p.data:{projets:[]};
+    const days=[...Array(8).keys()].map(dayStr);
+    const res=await Promise.all(days.map(d=>readJSON("journal/"+d+".json").catch(()=>null)));
+    S.journals=res.filter(Boolean).map(r=>r.data);
+    S.prio=(await readJSON("state/priorites.json").catch(()=>null))?.data||null;
+    S.today=res[0]?res[0].data:emptyDay(days[0]);
+    const k=res.findIndex((r,i)=>i>0&&r);
+    S.prev=k>0?res[k].data:null;S.prevDate=k>0?days[k]:null;
+    try{const ls=await gh("reports");const ds=[dayStr(1),dayStr(0)];
+      const ents=(Array.isArray(ls)?ls:[]).filter(e=>e.type==="file"&&ds.some(d=>e.name.startsWith(d)));
+      S.reports=await Promise.all(ents.map(async e=>{const j=await gh("reports/"+e.name);return {name:e.name,texte:unb64(j.content)}}))}catch(e){S.reports=[]}
+  }catch(e){S.err=e.message+" — vérifie le dépôt et le jeton dans Réglages."}
+  render();
+}
+
+/* ---------- rendus ---------- */
+const sorted=()=>[...(S.projects?.projets||[])].filter(p=>p.statut!=="termine").sort((a,b)=>(a.rang??99)-(b.rang??99)||a.priorite-b.priorite||b.avancement-a.avancement);
+const links=ls=>(ls||[]).map(l=>`<a href="${esc(safeUrl(l.url))}" target="_blank" rel="noopener">${esc(l.titre||l.url)}</a>`).join(" · ");
+const msgs=d=>(d?.echanges||[]).map(m=>`<div class="msg"><b>${esc(m.auteur)} · ${esc((m.ts||"").slice(11,16))}</b>${esc(m.texte)}</div>`).join("");
+
+function vMatin(){
+  const t=S.today,pv=S.prev,m=t.matin||{};
+  const blocs=sorted().filter(p=>p.statut==="actif").flatMap(p=>(p.blocages||[]).map(b=>`<div class="bl">${esc(p.nom)} : ${esc(b)}</div>`)).join("");
+  const top=sorted().filter(p=>p.statut==="actif").slice(0,5).map(p=>`<div class="proj"><span class="pn">${esc(p.nom)}</span> <span class="tag p${p.priorite}">P${p.priorite}</span><div class="na">${esc(p.prochaine_action)}</div></div>`).join("");
+  return `
+  <section><h2>Hier${S.prevDate?" ("+esc(S.prevDate)+")":""}</h2>
+    ${pv&&pv.soir?`<div>${esc(pv.soir.fait||"Rien noté.")}</div>
+      ${(pv.soir.productions||[]).length?`<div class="mut" style="margin-top:6px">Productions : ${links(pv.soir.productions)}</div>`:""}
+      ${pv.soir.demain?`<label>Ce que tu prévoyais pour aujourd'hui</label><div>${esc(pv.soir.demain)}</div>`:""}`
+    :`<div class="mut">Aucun bilan du soir trouvé.</div>`}
+  </section>
+  ${S.reports.length?`<section><h2>Rapports des IA</h2>${S.reports.map(r=>`<details class="proj"><summary class="pn">${esc(r.name.replace(/\.md$/,""))}</summary><div class="msg" style="border:0">${esc(r.texte)}</div></details>`).join("")}</section>`:""}
+  <section><h2>Problèmes et blocages</h2>
+    ${pv?.soir?.blocages?`<div class="bl">${esc(pv.soir.blocages)}</div>`:""}${blocs||(!pv?.soir?.blocages?'<div class="mut">Aucun blocage déclaré.</div>':"")}
+  </section>
+  <section><h2>Priorités des projets actifs</h2>${top||'<div class="mut">Aucun projet actif.</div>'}</section>
+  <section><h2>Plan d'aujourd'hui</h2>
+    <label>Ce que je fais aujourd'hui (une ligne par priorité)</label>
+    <textarea id="plan">${esc((m.plan||[]).join("\n"))}</textarea>
+    <label>Problèmes à discuter</label><textarea id="prob">${esc(m.problemes||"")}</textarea>
+    <p><button onclick="saveMatin()">Valider la revue du matin</button></p>
+  </section>
+  ${echangesBloc()}`;
+}
+function echangesBloc(){
+  return `<section><h2>Discussion de l'équipe</h2>${msgs(S.today)||'<div class="mut">Pas encore de message aujourd\'hui.</div>'}
+    <label>Ajouter un message (ou coller la réponse d'une IA)</label>
+    <div class="row"><select id="auth" style="max-width:130px"><option>Flavio</option><option>Claude</option><option>ChatGPT</option></select></div>
+    <textarea id="msg"></textarea><p><button class="sec" onclick="addMsg()">Publier</button></p></section>`;
+}
+function vKanban(){
+  const ps=(S.projects.projets||[]).filter(p=>p.statut!=="termine");
+  const cards=ps.filter(p=>!S.kf||p.id===S.kf).flatMap(p=>(p.taches||[]).map(t=>({...t,pid:p.id,pn:p.nom})));
+  const col=([k,l])=>{const cs=cards.filter(c=>c.etat===k);
+    return `<div style="min-width:78%;scroll-snap-align:start"><h2>${l} (${cs.length})</h2>${cs.map(c=>`<div class="proj" style="background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:8px">
+      <span class="tag">${esc(c.pn)}</span><div style="margin:6px 0">${esc(c.titre)}</div>
+      <div class="row">${COLS.filter(x=>x[0]!==k).map(x=>`<button class="sec" style="padding:6px 4px;font-size:12px" onclick="moveTask('${c.pid}','${c.id}','${x[0]}')">${x[1]}</button>`).join("")}</div></div>`).join("")||'<div class="mut">Vide</div>'}</div>`};
+  return `<section><label style="margin:0">Projet</label><select onchange="S.kf=this.value;render()"><option value="">Tous</option>${ps.map(p=>`<option value="${p.id}" ${S.kf===p.id?"selected":""}>${esc(p.nom)}</option>`).join("")}</select></section>
+  <div style="display:flex;gap:12px;overflow-x:auto;scroll-snap-type:x mandatory;padding-bottom:8px">${COLS.map(col).join("")}</div>
+  <section><h2>Nouvelle carte</h2><select id="kp">${ps.map(p=>`<option value="${p.id}" ${S.kf===p.id?"selected":""}>${esc(p.nom)}</option>`).join("")}</select>
+  <div class="row" style="margin-top:8px"><input id="kt" placeholder="Tâche"><button onclick="addTask()" style="flex:0 0 auto">Ajouter</button></div></section>`;
+}
+const jours7=()=>{const c={};(S.journals||[]).filter(j=>j.date>=dayStr(6)).forEach(j=>(j.soir?.projets_touches||[]).forEach(id=>c[id]=(c[id]||0)+1));return c};
+function vPrio(){
+  const ps=sorted(),c=jours7();
+  const rr=[...ps].sort((a,b)=>(c[b.id]||0)-(c[a.id]||0)||ps.indexOf(a)-ps.indexOf(b));
+  const rows=ps.map((p,i)=>{const n=c[p.id]||0,r=rr.indexOf(p)+1,gap=Math.abs(r-(i+1));
+    const warn=(i<3&&n===0)?`<div class="bl">Classé n°${i+1} mais aucune activité sur 7 jours.</div>`:(gap>=3?`<div class="bl" style="color:var(--warn)">Écart : classé n°${i+1}, réel n°${r}.</div>`:"");
+    return `<div class="proj"><div class="row"><div style="flex:0 0 26px;font-weight:700;color:var(--mut)">${i+1}</div>
+      <div><span class="pn">${esc(p.nom)}</span> <span class="tag p${p.priorite}">P${p.priorite}</span></div>
+      <div style="flex:0 0 auto;display:flex;gap:6px"><button class="sec" style="padding:6px 12px" ${i?"":"disabled"} onclick="movePrio('${p.id}',-1)">Haut</button><button class="sec" style="padding:6px 12px" ${i<ps.length-1?"":"disabled"} onclick="movePrio('${p.id}',1)">Bas</button></div></div>
+      <div class="bar" style="margin:6px 0"><i style="width:${Math.round(n/7*100)}%;background:${n?"var(--ok)":"var(--bad)"}"></i></div>
+      <div class="mut">${n}/7 jours d'activité · rang réel n°${r}</div>${warn}</div>`}).join("");
+  const A=S.prio;
+  return `<section><h2>Ton classement</h2><div class="mut">Les 3 premiers sont P1, les 2 suivants P2, le reste P3. La barre montre ce que tu y fais vraiment.</div>${rows}</section>
+  <section><h2>Lecture de l'assistant${A?.maj?" ("+esc(A.maj.slice(0,10))+")":""}</h2>${A?.lecture?`<div style="white-space:pre-wrap">${esc(A.lecture)}</div>`:'<div class="mut">L\'analyse arrive avec la tâche de la nuit.</div>'}</section>`;
+}
+window.movePrio=(id,dir)=>act(async()=>{
+  S.projects=await saveJSON("state/projects.json",d=>{
+    const o=d.projets.filter(p=>p.statut!=="termine").sort((a,b)=>(a.rang??99)-(b.rang??99)||a.priorite-b.priorite);
+    const i=o.findIndex(p=>p.id===id),j=i+dir;if(j<0||j>=o.length)return d;
+    [o[i],o[j]]=[o[j],o[i]];o.forEach((p,k)=>{p.rang=k+1;p.priorite=k<3?1:k<5?2:3});d.maj=nowIso();return d},"Priorités : "+id);
+},"Classement enregistré");
+function vProjets(){
+  const a=sorted().filter(p=>p.statut==="actif");
+  const moy=a.length?Math.round(a.reduce((s,p)=>s+(p.avancement||0),0)/a.length):0;
+  const all=(S.projects?.projets||[]);
+  return `<section><div class="mut">Avancement moyen des projets actifs</div><div class="big">${moy} %</div><div class="bar"><i style="width:${moy}%"></i></div>
+  ${S.projects?.note?`<p class="mut">${esc(S.projects.note)}</p>`:""}</section>
+  <section>${[...sorted(),...all.filter(p=>p.statut==="termine")].map(projCard).join("")}</section>
+  <section><h2>Nouveau projet</h2><div class="row"><input id="np" placeholder="Nom du projet"><button onclick="addProj()" style="flex:0 0 auto">Ajouter</button></div></section>`;
+}
+function projCard(p){
+  const prods=(p.productions||[]).slice(-5).reverse();
+  return `<details class="proj"><summary>
+    <div class="row"><div><span class="pn">${esc(p.nom)}</span> <span class="tag ${p.statut==="actif"?"actif":""}">${esc(STATUTS[p.statut]||p.statut)}</span> <span class="tag p${p.priorite}">P${p.priorite}</span></div><div style="flex:0 0 46px;text-align:right" class="mut">${p.avancement||0} %</div></div>
+    <div class="bar" style="margin:6px 0"><i style="width:${p.avancement||0}%"></i></div>
+    <div class="na">${esc(p.prochaine_action)}</div>
+    ${(p.blocages||[]).map(b=>`<div class="bl">${esc(b)}</div>`).join("")}
+  </summary>
+  <div class="mut">${links(p.liens)}</div>
+  ${prods.length?`<label>Dernières productions</label>${prods.map(x=>`<div class="mut">${esc(x.date||"")} · ${x.url?links([x]):esc(x.titre)}</div>`).join("")}`:""}
+  <div class="row"><div><label>Statut</label><select id="st-${p.id}">${Object.entries(STATUTS).map(([k,v])=>`<option value="${k}" ${k===p.statut?"selected":""}>${v}</option>`).join("")}</select></div>
+  <div><label>Priorité</label><select id="pr-${p.id}">${[1,2,3].map(n=>`<option ${n===p.priorite?"selected":""}>${n}</option>`).join("")}</select></div></div>
+  <label>Avancement : <span id="avl-${p.id}">${p.avancement||0}</span> %</label>
+  <input type="range" min="0" max="100" step="5" id="av-${p.id}" value="${p.avancement||0}" oninput="$('#avl-${p.id}').textContent=this.value">
+  <label>Prochaine action</label><input id="na-${p.id}" value="${esc(p.prochaine_action)}">
+  <label>Blocages (un par ligne)</label><textarea id="bl-${p.id}">${esc((p.blocages||[]).join("\n"))}</textarea>
+  <label>Liens (un par ligne : titre | url)</label><textarea id="li-${p.id}">${esc((p.liens||[]).map(l=>l.titre+" | "+l.url).join("\n"))}</textarea>
+  <p><button onclick="saveProj('${p.id}')">Enregistrer</button></p></details>`;
+}
+function vSoir(){
+  const s=S.today.soir||{};
+  const list=sorted().filter(p=>p.statut==="actif").map(p=>`<div class="proj"><label style="margin:0;color:var(--ink)"><input type="checkbox" id="tc-${p.id}" style="width:auto"> ${esc(p.nom)} <span class="mut">(${p.avancement||0} %)</span></label>
+    <input type="range" min="0" max="100" step="5" id="sa-${p.id}" value="${p.avancement||0}"></div>`).join("");
+  return `<section><h2>Bilan du soir</h2>
+    <label>Ce qui a été fait aujourd'hui</label><textarea id="fait">${esc(s.fait||"")}</textarea>
+    <label>Projets touchés (coche, puis ajuste l'avancement)</label>${list}
+    <label>Productions et liens (un par ligne : titre | url | id du projet)</label>
+    <textarea id="prod" placeholder="Maquette bilan | https://... | tempo"></textarea>
+    <label>Blocages et problèmes</label><textarea id="bloc">${esc(s.blocages||"")}</textarea>
+    <label>Priorités pour demain</label><textarea id="dem">${esc(s.demain||"")}</textarea>
+    <p><button onclick="saveSoir()">Valider le bilan du soir</button></p></section>${echangesBloc()}`;
+}
+function vReglages(){
+  return `<section><h2>Connexion au dépôt</h2>
+  <label>Dépôt (propriétaire/nom)</label><input id="c-repo" value="${esc(cfg.repo)}">
+  <label>Branche</label><input id="c-br" value="${esc(cfg.branch)}">
+  <label>Jeton GitHub (fine-grained, accès Contents lecture/écriture sur ce seul dépôt)</label><input id="c-tok" type="password" value="${esc(cfg.token)}" autocomplete="off">
+  <p class="mut">Le jeton reste sur cet appareil (stockage local du navigateur) et n'est envoyé qu'à api.github.com.</p>
+  <p><button onclick="saveCfg()">Enregistrer et charger</button></p></section>`;
+}
+
+function render(){
+  $("#ttl").textContent={matin:"Daily du matin",kanban:"Kanban",prio:"Priorités",projets:"Projets",soir:"Bilan du soir",reglages:"Réglages"}[S.tab];
+  $("#sub").textContent=shifted().toLocaleDateString("fr-FR",{weekday:"long",day:"numeric",month:"long"});
+  $("#nav").innerHTML=TABS.map(([k,l])=>`<button class="${S.tab===k?"on":""}" onclick="go('${k}')">${l}</button>`).join("");
+  let h=S.err?`<section class="err">${esc(S.err)}</section>`:"";
+  if(S.tab==="reglages")h+=vReglages();
+  else if(!S.projects)h+='<section class="mut">Chargement…</section>';
+  else h+={matin:vMatin,kanban:vKanban,prio:vPrio,projets:vProjets,soir:vSoir}[S.tab]();
+  const open=[...document.querySelectorAll("details[open]")].map(d=>d.querySelector("input[id^=na-]")?.id);
+  $("#app").innerHTML=h;
+  open.forEach(i=>i&&document.getElementById(i)?.closest("details")?.setAttribute("open",""));
+}
+window.go=k=>{S.tab=k;render();scrollTo(0,0)};
+
+/* ---------- actions ---------- */
+async function act(fn,ok){try{await fn();toast(ok)}catch(e){S.err=e.message;toast("Échec de l'enregistrement")}render()}
+const dayMut=(fn)=>(d)=>{d=d||emptyDay(todayStr());fn(d);return d};
+
+window.saveCfg=()=>{cfg.repo=$("#c-repo").value.trim();cfg.branch=$("#c-br").value.trim()||"main";cfg.token=$("#c-tok").value.trim();
+  try{localStorage.setItem("equipe_cfg",JSON.stringify(cfg))}catch(e){}
+  S.tab="matin";S.projects=null;render();load()};
+window.saveMatin=()=>act(async()=>{
+  const plan=lines($("#plan").value),problemes=$("#prob").value.trim();
+  S.today=await saveJSON(`journal/${todayStr()}.json`,dayMut(d=>{d.matin={plan,problemes,ts:nowIso()}}),"Revue du matin");
+},"Revue du matin enregistrée");
+window.addMsg=()=>act(async()=>{
+  const texte=$("#msg").value.trim();if(!texte)return;const auteur=$("#auth").value;
+  S.today=await saveJSON(`journal/${todayStr()}.json`,dayMut(d=>{d.echanges=d.echanges||[];d.echanges.push({auteur,ts:nowIso(),texte})}),"Message de "+auteur);
+},"Message publié");
+const tid=()=>"t"+Date.now().toString(36)+Math.random().toString(36).slice(2,5);
+window.moveTask=(pid,id,etat)=>act(async()=>{
+  S.projects=await saveJSON("state/projects.json",d=>{const t=(d.projets.find(x=>x.id===pid).taches||[]).find(x=>x.id===id);if(t){t.etat=etat;t.maj=todayStr()}d.maj=nowIso();return d},"Kanban : "+id+" -> "+etat);
+},"Carte déplacée");
+window.addTask=()=>act(async()=>{
+  const titre=$("#kt").value.trim(),pid=$("#kp").value;if(!titre)return;
+  S.projects=await saveJSON("state/projects.json",d=>{const p=d.projets.find(x=>x.id===pid);p.taches=p.taches||[];p.taches.push({id:tid(),titre,etat:"a_faire",maj:todayStr()});d.maj=nowIso();return d},"Kanban : nouvelle carte");
+},"Carte ajoutée");
+window.saveProj=id=>act(async()=>{
+  const v=k=>document.getElementById(k+"-"+id);
+  const li=lines(v("li").value).map(l=>{const [t,u]=l.split("|").map(x=>x.trim());return u?{titre:t,url:u}:{titre:t,url:t}});
+  S.projects=await saveJSON("state/projects.json",d=>{const p=d.projets.find(x=>x.id===id);
+    Object.assign(p,{statut:v("st").value,priorite:+v("pr").value,avancement:+v("av").value,prochaine_action:v("na").value.trim(),blocages:lines(v("bl").value),liens:li,derniere_maj:todayStr()});
+    d.maj=nowIso();return d},"Projet "+id);
+},"Projet enregistré");
+window.addProj=()=>act(async()=>{
+  const nom=$("#np").value.trim();if(!nom)return;
+  const id=nom.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g,"").replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"")||"projet-"+Date.now();
+  S.projects=await saveJSON("state/projects.json",d=>{d.projets.push({id,nom,statut:"idee",priorite:3,avancement:0,prochaine_action:"À préciser",blocages:[],liens:[],productions:[],derniere_maj:todayStr()});d.maj=nowIso();return d},"Nouveau projet "+id);
+},"Projet ajouté");
+window.saveSoir=()=>act(async()=>{
+  const fait=$("#fait").value.trim(),blocages=$("#bloc").value.trim(),demain=$("#dem").value.trim();
+  const touches=(S.projects.projets||[]).filter(p=>document.getElementById("tc-"+p.id)?.checked).map(p=>({id:p.id,av:+document.getElementById("sa-"+p.id).value}));
+  const prods=lines($("#prod").value).map(l=>{const [titre,url,projet]=l.split("|").map(x=>x.trim());return {titre,url:url||"",projet:projet||""}});
+  S.projects=await saveJSON("state/projects.json",d=>{
+    touches.forEach(t=>{const p=d.projets.find(x=>x.id===t.id);if(p){p.avancement=t.av;p.derniere_maj=todayStr()}});
+    prods.forEach(x=>{const p=d.projets.find(y=>y.id===x.projet)||(touches.length===1&&d.projets.find(y=>y.id===touches[0].id));
+      if(p){p.productions=p.productions||[];p.productions.push({date:todayStr(),titre:x.titre,url:x.url})}});
+    d.maj=nowIso();return d},"Bilan du soir : avancement");
+  S.today=await saveJSON(`journal/${todayStr()}.json`,dayMut(d=>{d.soir={fait,productions:prods,blocages,demain,projets_touches:touches.map(t=>t.id),ts:nowIso()}}),"Bilan du soir");
+},"Bilan du soir enregistré");
+
+load();
+</script>
+</body>
+</html>
