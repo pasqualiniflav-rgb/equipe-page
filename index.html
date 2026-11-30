@@ -65,7 +65,7 @@ body.dragging{user-select:none;-webkit-user-select:none;-webkit-touch-callout:no
 <div id="toast"></div>
 <script>
 "use strict";
-const TABS=[["matin","Matin"],["kanban","Kanban"],["prio","Priorités"],["projets","Projets"],["soir","Soir"],["reglages","Réglages"]];
+const TABS=[["matin","Matin"],["kanban","Kanban"],["prio","Priorités"],["projets","Projets"],["reglages","Réglages"]];
 const COLS=[["a_faire","À faire"],["en_cours","En cours"],["bloque","Bloqué"],["fait","Fait"]];
 const STATUTS={actif:"Actif",pause:"En pause",idee:"Idée",termine:"Terminé"};
 let cfg={repo:"pasqualiniflav-rgb/equipe",branch:"main",token:"",api:"https://api.github.com"};
@@ -139,29 +139,29 @@ const sorted=()=>[...(S.projects?.projets||[])].filter(p=>p.statut!=="termine").
 const links=ls=>(ls||[]).map(l=>`<a href="${esc(safeUrl(l.url))}" target="_blank" rel="noopener">${esc(l.titre||l.url)}</a>`).join(" · ");
 const msgs=d=>(d?.echanges||[]).map(m=>`<div class="msg"><b>${esc(m.auteur)} · ${esc((m.ts||"").slice(11,16))}</b>${esc(m.texte)}</div>`).join("");
 
+function noteDaily(){
+  const all=[...(S.prev?.echanges||[]),...(S.today?.echanges||[])].filter(m=>m.auteur!=="Flavio").sort((x,y)=>(x.ts||"").localeCompare(y.ts||""));
+  return all.slice(-2);
+}
+function cartesDuJour(){
+  const ord={en_cours:0,a_faire:1};
+  return sorted().filter(p=>p.statut==="actif"||p.statut==="idee").flatMap(p=>(p.taches||[]).filter(t=>ord[t.etat]!==undefined).map(t=>({...t,pn:p.nom,rk:p.rang??99})))
+    .sort((a,b)=>ord[a.etat]-ord[b.etat]||a.rk-b.rk).slice(0,3);
+}
 function vMatin(){
-  const t=S.today,pv=S.prev,m=t.matin||{};
-  const blocs=sorted().filter(p=>p.statut==="actif").flatMap(p=>(p.blocages||[]).map(b=>`<div class="bl">${esc(p.nom)} : ${esc(b)}</div>`)).join("");
-  const top=sorted().filter(p=>p.statut==="actif").slice(0,5).map(p=>`<div class="proj"><span class="pn">${esc(p.nom)}</span> <span class="tag p${p.priorite}">P${p.priorite}</span><div class="na">${esc(p.prochaine_action)}</div></div>`).join("");
+  const pv=S.prev,notes=noteDaily(),cartes=cartesDuJour();
+  const blocs=[...(pv?.soir?.blocages?[pv.soir.blocages]:[]),...sorted().filter(p=>p.statut==="actif").flatMap(p=>(p.blocages||[]).map(b=>p.nom+" : "+b))];
   return `
-  <section><h2>Hier${S.prevDate?" ("+esc(S.prevDate)+")":""}</h2>
-    ${pv&&pv.soir?`<div>${esc(pv.soir.fait||"Rien noté.")}</div>
-      ${(pv.soir.productions||[]).length?`<div class="mut" style="margin-top:6px">Productions : ${links(pv.soir.productions)}</div>`:""}
-      ${pv.soir.demain?`<label>Ce que tu prévoyais pour aujourd'hui</label><div>${esc(pv.soir.demain)}</div>`:""}`
-    :`<div class="mut">Aucun bilan du soir trouvé.</div>`}
-  </section>
-  ${S.reports.length?`<section><h2>Rapports des IA</h2>${S.reports.map(r=>`<details class="proj"><summary class="pn">${esc(r.name.replace(/\.md$/,""))}</summary><div class="msg" style="border:0">${esc(r.texte)}</div></details>`).join("")}</section>`:""}
-  <section><h2>Problèmes et blocages</h2>
-    ${pv?.soir?.blocages?`<div class="bl">${esc(pv.soir.blocages)}</div>`:""}${blocs||(!pv?.soir?.blocages?'<div class="mut">Aucun blocage déclaré.</div>':"")}
-  </section>
-  <section><h2>Priorités des projets actifs</h2>${top||'<div class="mut">Aucun projet actif.</div>'}</section>
-  <section><h2>Plan d'aujourd'hui</h2>
-    <label>Ce que je fais aujourd'hui (une ligne par priorité)</label>
-    <textarea id="plan">${esc((m.plan||[]).join("\n"))}</textarea>
-    <label>Problèmes à discuter</label><textarea id="prob">${esc(m.problemes||"")}</textarea>
-    <p><button onclick="saveMatin()">Valider la revue du matin</button></p>
-  </section>
-  ${echangesBloc()}`;
+  <section><h2>Note du daily</h2>${notes.length?notes.map(m=>`<div style="white-space:pre-wrap;margin-bottom:8px"><span class="mut">${esc(m.auteur)}</span><br>${esc(m.texte)}</div>`).join(""):'<div class="mut">La note arrive chaque nuit à 3 h, rédigée par Claude.</div>'}</section>
+  <section><h2>Aujourd'hui</h2>${cartes.length?cartes.map(c=>`<div class="proj"><span class="tag">${esc(c.pn)}</span> <span class="tag ${c.etat==="en_cours"?"actif":""}">${c.etat==="en_cours"?"En cours":"À faire"}</span><div style="margin-top:4px">${esc(c.titre)}</div></div>`).join(""):'<div class="mut">Aucune carte. Ajoute-en dans le Kanban.</div>'}
+    <p style="margin:10px 0 0"><button class="sec" onclick="go('kanban')">Ouvrir le Kanban</button></p></section>
+  ${blocs.length?`<section><h2>Blocages</h2>${blocs.map(b=>`<div class="bl">${esc(b)}</div>`).join("")}</section>`:""}
+  ${(pv?.soir?.fait||S.reports.length)?`<section><details><summary class="pn">Hier et rapports des IA</summary>
+    ${pv?.soir?.fait?`<div style="white-space:pre-wrap;margin:8px 0">${esc(pv.soir.fait)}</div>`:""}
+    ${S.reports.map(r=>`<details class="proj"><summary class="mut">${esc(r.name.replace(/\.md$/,""))}</summary><div class="msg" style="border:0">${esc(r.texte)}</div></details>`).join("")}</details></section>`:""}
+  <section><details><summary class="pn">Écrire un message à l'équipe</summary>
+    <label>Auteur</label><select id="auth" style="max-width:130px"><option>Flavio</option><option>Claude</option><option>ChatGPT</option></select>
+    <label>Message (ou réponse d'une IA à coller)</label><textarea id="msg"></textarea><p><button class="sec" onclick="addMsg()">Publier</button></p></details></section>`;
 }
 function echangesBloc(){
   return `<section><h2>Discussion de l'équipe</h2>${msgs(S.today)||'<div class="mut">Pas encore de message aujourd\'hui.</div>'}
@@ -174,7 +174,7 @@ function vKanban(){
   const cards=ps.filter(p=>!S.kf||p.id===S.kf).flatMap(p=>(p.taches||[]).map(t=>({...t,pid:p.id,pn:p.nom})));
   const col=([k,l])=>{const cs=cards.filter(c=>c.etat===k);
     return `<div class="kcol" data-etat="${k}" style="min-width:74%;scroll-snap-align:start"><h2>${l} (${cs.length})</h2>${cs.map(c=>`<div class="kcard" data-etat="${k}">
-      <div class="row" style="align-items:flex-start"><div><span class="tag">${esc(c.pn)}</span><div style="margin:6px 0">${esc(c.titre)}</div></div><div class="grip" onpointerdown="dragCard(event,'${c.pid}','${c.id}')"></div></div>
+      <div class="row" style="align-items:flex-start"><div><span class="tag">${esc(c.pn)}</span><div style="margin:6px 0">${esc(c.titre)}</div>${c.preuve?`<div class="mut" style="font-size:12px">${esc(c.preuve)}</div>`:""}</div><div class="grip" onpointerdown="dragCard(event,'${c.pid}','${c.id}')"></div></div>
       <div class="row">${COLS.filter(x=>x[0]!==k).map(x=>`<button class="sec" style="padding:6px 4px;font-size:12px" onclick="moveTask('${c.pid}','${c.id}','${x[0]}')">${x[1]}</button>`).join("")}</div></div>`).join("")||'<div class="mut">Vide</div>'}</div>`};
   return `<section><label style="margin:0">Projet</label><select onchange="S.kf=this.value;render()"><option value="">Tous</option>${ps.map(p=>`<option value="${p.id}" ${S.kf===p.id?"selected":""}>${esc(p.nom)}</option>`).join("")}</select></section>
   <div id="kb" style="display:flex;gap:10px;overflow-x:auto;scroll-snap-type:x proximity;padding-bottom:8px">${COLS.map(col).join("")}</div>
@@ -298,7 +298,7 @@ function render(){
   let h=S.err?`<section class="err">${esc(S.err)}</section>`:"";
   if(S.tab==="reglages")h+=vReglages();
   else if(!S.projects)h+='<section class="mut">Chargement…</section>';
-  else h+={matin:vMatin,kanban:vKanban,prio:vPrio,projets:vProjets,soir:vSoir}[S.tab]();
+  else h+={matin:vMatin,kanban:vKanban,prio:vPrio,projets:vProjets}[S.tab]();
   const open=[...document.querySelectorAll("details[open]")].map(d=>d.querySelector("input[id^=na-]")?.id);
   $("#app").innerHTML=h;
   open.forEach(i=>i&&document.getElementById(i)?.closest("details")?.setAttribute("open",""));
